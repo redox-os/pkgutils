@@ -488,7 +488,7 @@ impl Transaction {
         Ok(())
     }
 
-    fn ensure_pool(&mut self) -> &mut WorkerPool {
+    pub fn ensure_pool(&mut self) -> &mut WorkerPool {
         if self.pool.is_none() {
             self.pool = Some(WorkerPool::new(
                 self.threads
