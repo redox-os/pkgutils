@@ -87,8 +87,8 @@ impl EntryExt for Entry {
 
 pub trait PackageSrcExt<R>
 where
-    Self: PackageSrc + Sized,
-    R: Read + Seek,
+    Self: PackageSrc + Sized + Send,
+    R: Read + Seek + Send,
 {
     /// Get the path corresponding to this `PackageSrc`.
     fn path(&self) -> std::borrow::Cow<'_, str>;
@@ -209,7 +209,7 @@ pub enum DataReaderKind<R> {
     LZMA2(lzma_rust2::Lzma2Reader<Take<R>>),
 }
 
-impl<R: Read + Seek> DataReader<R> {
+impl<R: Read + Seek + Send> DataReader<R> {
     pub fn new(header: &Header, mut file: R, len: u64) -> std::io::Result<Self> {
         let mut unpacked_size = len;
         let inner = match header.flags.packaging() {

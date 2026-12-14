@@ -2,15 +2,17 @@ use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io;
+use std::num::NonZeroUsize;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, symlink};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use blake3::Hash;
 use pkgar_core::{Entry, Mode, PackageSrc};
 
 use crate::ext::{EntryExt, PackageSrcExt, copy_and_hash, copy_and_hash2, diff_package};
-use crate::{Error, READ_WRITE_HASH_BUF_SIZE, wrap_io_err};
+use crate::{Error, READ_WRITE_HASH_BUF_SIZE, WorkerPool, wrap_io_err};
 
 /// Determine the temporary path for a file, and create its parent directories.
 /// Returns `Err` if the target path is invalid or I/O error.
@@ -93,6 +95,8 @@ pub struct Transaction {
     buf: Box<[u8]>,
     indexed: usize,
     committed: usize,
+    threads: Option<NonZeroUsize>,
+    pool: Option<WorkerPool>,
     callback: Option<Box<dyn FnMut(u64, u64)>>,
 }
 
@@ -114,6 +118,8 @@ impl Transaction {
             ignored_entries: Vec::new(),
             committed: 0,
             indexed: 0,
+            threads: None,
+            pool: None,
             buf: vec![0; READ_WRITE_HASH_BUF_SIZE].into_boxed_slice(),
             callback: None,
         }
@@ -124,11 +130,17 @@ impl Transaction {
         self.callback = Some(Box::new(cb));
     }
 
+    /// Set the number of worker threads used for parallel entry operations.
+    pub fn set_threads(&mut self, threads: usize) {
+        self.threads = NonZeroUsize::new(threads);
+        self.pool = None;
+    }
+
     /// Creates new transactions to install from a pkgar file. Overwrites any existing file.
     pub fn install<Pkg, R>(src: &mut Pkg, base_dir: impl AsRef<Path>) -> Result<Self, Error>
     where
-        R: io::Read + io::Seek,
-        Pkg: PackageSrc<Err = Error> + PackageSrcExt<R>,
+        R: io::Read + io::Seek + Send + 'static,
+        Pkg: PackageSrc<Err = Error> + PackageSrcExt<R> + 'static,
     {
         let entries = src.read_entries()?;
         let mut transaction = Transaction::new();
@@ -147,14 +159,17 @@ impl Transaction {
         skip_local_check: bool,
     ) -> Result<(), Error>
     where
-        R: io::Read + io::Seek,
-        Pkg: PackageSrc<Err = Error> + PackageSrcExt<R>,
+        R: io::Read + io::Seek + Send + 'static,
+        Pkg: PackageSrc<Err = Error> + PackageSrcExt<R> + 'static,
     {
-        for entry in entries {
-            self.install_one(src, entry, &base_dir, skip_local_check)?
-        }
-
-        Ok(())
+        let base_dir = base_dir.as_ref();
+        self.extract_entries_parallel(
+            src,
+            entries,
+            base_dir,
+            skip_local_check,
+            |tx, pkg, entry, dir, skip| tx.install_one(pkg, entry, dir, skip),
+        )
     }
 
     /// Create a new action to install an [`Entry`] of `src` to `base_dir`.
@@ -168,7 +183,7 @@ impl Transaction {
         skip_local_check: bool,
     ) -> Result<(), Error>
     where
-        R: io::Read + io::Seek,
+        R: io::Read + io::Seek + Send,
         Pkg: PackageSrc<Err = Error> + PackageSrcExt<R>,
     {
         let relative_path = entry.check_path()?;
@@ -227,10 +242,10 @@ impl Transaction {
         base_dir: impl AsRef<Path>,
     ) -> Result<Transaction, Error>
     where
-        R1: io::Read + io::Seek,
-        R2: io::Read + io::Seek,
+        R1: io::Read + io::Seek + Send,
+        R2: io::Read + io::Seek + Send + 'static,
         PkgOld: PackageSrc<Err = Error> + PackageSrcExt<R1>,
-        PkgNew: PackageSrc<Err = Error> + PackageSrcExt<R2>,
+        PkgNew: PackageSrc<Err = Error> + PackageSrcExt<R2> + 'static,
     {
         let old_entries = old.read_entries()?;
         let new_entries = new.read_entries()?;
@@ -258,23 +273,28 @@ impl Transaction {
         skip_local_check: bool,
     ) -> Result<(), Error>
     where
-        R1: io::Read + io::Seek,
-        R2: io::Read + io::Seek,
+        R1: io::Read + io::Seek + Send,
+        R2: io::Read + io::Seek + Send + 'static,
         PkgOld: PackageSrc<Err = Error> + PackageSrcExt<R1>,
-        PkgNew: PackageSrc<Err = Error> + PackageSrcExt<R2>,
+        PkgNew: PackageSrc<Err = Error> + PackageSrcExt<R2> + 'static,
     {
+        let base_dir = base_dir.as_ref();
         let (entries_to_install, entries_to_update, entries_to_remove) =
             self.replace_diff(old_entries, new_entries)?;
 
-        self.install_with_entries(new, &entries_to_install, &base_dir, skip_local_check)?;
+        self.install_with_entries(new, &entries_to_install, base_dir, skip_local_check)?;
 
-        for (old_entry, new_entry) in entries_to_update {
-            self.replace_one(new, &old_entry, &new_entry, &base_dir, skip_local_check)?;
-        }
+        self.extract_entries_parallel(
+            new,
+            &entries_to_update,
+            base_dir,
+            skip_local_check,
+            |tx, pkg, (old_entry, new_entry), dir, skip| {
+                tx.replace_one(pkg, old_entry, new_entry, dir, skip)
+            },
+        )?;
 
-        self.remove_with_entries(old, &entries_to_remove, &base_dir, skip_local_check)?;
-
-        Ok(())
+        self.remove_with_entries(old, &entries_to_remove, base_dir, skip_local_check)
     }
 
     /// Get diff between two packages, return tuple of two [`Vec`] that need to be
@@ -306,7 +326,7 @@ impl Transaction {
         skip_local_check: bool,
     ) -> Result<(), Error>
     where
-        R: io::Read + io::Seek,
+        R: io::Read + io::Seek + Send,
         Pkg: PackageSrc<Err = Error> + PackageSrcExt<R>,
     {
         let relative_path = old_entry.check_path()?;
@@ -365,7 +385,7 @@ impl Transaction {
     /// Prepare transactions to remove files from a pkgar file.  Does not remove files with different hash
     pub fn remove<Pkg, R>(src: &mut Pkg, base_dir: impl AsRef<Path>) -> Result<Self, Error>
     where
-        R: io::Read + io::Seek,
+        R: io::Read + io::Seek + Send,
         Pkg: PackageSrc<Err = Error> + PackageSrcExt<R>,
     {
         let entries = src.read_entries()?;
@@ -385,7 +405,7 @@ impl Transaction {
         skip_local_check: bool,
     ) -> Result<(), Error>
     where
-        R: io::Read + io::Seek,
+        R: io::Read + io::Seek + Send,
         Pkg: PackageSrc<Err = Error> + PackageSrcExt<R>,
     {
         for entry in entries {
@@ -405,7 +425,7 @@ impl Transaction {
         skip_local_check: bool,
     ) -> Result<(), Error>
     where
-        R: io::Read + io::Seek,
+        R: io::Read + io::Seek + Send,
         Pkg: PackageSrc<Err = Error> + PackageSrcExt<R>,
     {
         let relative_path = entry.check_path()?;
@@ -468,10 +488,80 @@ impl Transaction {
         Ok(())
     }
 
+    fn ensure_pool(&mut self) -> &mut WorkerPool {
+        if self.pool.is_none() {
+            self.pool = Some(WorkerPool::new(
+                self.threads
+                    .unwrap_or_else(|| {
+                        std::thread::available_parallelism()
+                            .unwrap_or(NonZeroUsize::new(1).unwrap())
+                    })
+                    .get(),
+            ));
+        }
+
+        self.pool.as_mut().unwrap()
+    }
+
+    fn extract_entries_parallel<Pkg, R, T, Work>(
+        &mut self,
+        src: &mut Pkg,
+        entries: &[T],
+        base_dir: &Path,
+        skip_local_check: bool,
+        work: Work,
+    ) -> Result<(), Error>
+    where
+        R: io::Read + io::Seek + Send + 'static,
+        Pkg: PackageSrc<Err = Error> + PackageSrcExt<R> + 'static,
+        T: Copy + Send + Sync + 'static,
+        Work: Fn(&mut Transaction, &mut Pkg, &T, &Path, bool) -> Result<(), Error>
+            + Send
+            + Sync
+            + 'static,
+    {
+        let pool = self.ensure_pool();
+        let num_workers = pool.threads().min(entries.len());
+        if num_workers <= 1 {
+            for entry in entries {
+                work(self, src, entry, base_dir, skip_local_check)?;
+            }
+            return Ok(());
+        }
+
+        let mut worker_states = Vec::with_capacity(num_workers);
+        for _ in 0..num_workers {
+            worker_states.push((src.reopen()?, Transaction::new()));
+        }
+
+        let base_dir = Arc::new(base_dir.to_path_buf());
+        let work = Arc::new(work);
+
+        let (states, first_err) = pool.run_batch(
+            entries.to_vec(),
+            worker_states,
+            move |(worker_pkg, local_tx), item| {
+                let before = local_tx.total_indexed();
+                work(local_tx, worker_pkg, item, &base_dir, skip_local_check)?;
+                Ok(local_tx.total_indexed() - before)
+            },
+            |_delta| {},
+        );
+
+        for (_, local_tx) in states {
+            self.merge(local_tx, Some(src));
+        }
+
+        if let Some(e) = first_err {
+            return Err(e);
+        }
+        Ok(())
+    }
+
     /// Internal function to push new action
     fn push_action<Pkg, R>(&mut self, action: Action, src: Option<&Pkg>)
     where
-        R: io::Read + io::Seek,
+        R: io::Read + io::Seek + Send,
         Pkg: PackageSrc<Err = Error> + PackageSrcExt<R>,
     {
         let action_key = action.target_file();
@@ -662,7 +752,7 @@ impl Transaction {
     /// Add a newer transaction with their source package for optional conflict identification
     pub fn merge<Pkg, R>(&mut self, newer: Transaction, src: Option<&Pkg>)
     where
-        R: io::Read + io::Seek,
+        R: io::Read + io::Seek + Send,
         Pkg: PackageSrc<Err = Error> + PackageSrcExt<R>,
     {
         self.indexed += newer.indexed;
