@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
     fs::{self, File},
     io::{Seek, SeekFrom, Write},
     os::unix::{ffi::OsStrExt, fs::PermissionsExt},
@@ -226,7 +226,7 @@ impl PackageCreator {
         archive_file: File,
         data_offset: &mut u64,
         buf: &mut [u8],
-    ) -> Result<File, Error> {
+    ) -> Result<EncodedEntry<File>, Error> {
         let mut encoded = Self::encode_entry(source_path, packaging, *entry, archive_file, buf)?;
 
         encoded.entry.offset = *data_offset;
@@ -235,8 +235,7 @@ impl PackageCreator {
             .ok_or(pkgar_core::Error::Overflow)
             .map_err(Error::from)?;
         *entry = encoded.entry;
-
-        Ok(encoded.buffer)
+        Ok(encoded)
     }
 
     pub fn build(mut self, archive_path: impl AsRef<Path>) -> Result<(), Error> {
@@ -279,7 +278,13 @@ impl PackageCreator {
                 &mut header_hasher,
             )?
         } else {
-            self.write_entries_serial(archive_file, &mut entries, &mut header_hasher)?
+            self.write_entries_serial(
+                archive_path,
+                archive_file,
+                data_start,
+                &mut entries,
+                &mut header_hasher,
+            )?
         };
 
         self.write_signed_header(
@@ -293,15 +298,19 @@ impl PackageCreator {
 
     fn write_entries_serial(
         &self,
+        archive_path: &Path,
         mut archive_file: File,
+        data_start: u64,
         entries: &mut [Entry],
         header_hasher: &mut blake3::Hasher,
     ) -> Result<File, Error> {
         let mut buf = vec![0; READ_WRITE_HASH_BUF_SIZE];
+        let mut seen_blobs: HashMap<([u8; 32], u64, u64), u64> = HashMap::new();
         let mut data_offset: u64 = 0;
 
         for entry in entries {
-            archive_file = Self::write_entry_direct(
+            let before_offset = data_offset;
+            let encoded_entry = Self::write_entry_direct(
                 &self.source_path,
                 self.flags.packaging(),
                 entry,
@@ -309,8 +318,32 @@ impl PackageCreator {
                 &mut data_offset,
                 &mut buf,
             )?;
+            archive_file = encoded_entry.buffer;
+
+            let blob_key = (entry.blake3, encoded_entry.unpacked_len, entry.size);
+            if let Some(&existing_offset) = seen_blobs.get(&blob_key) {
+                // duplicate file, seek back
+                data_offset = before_offset;
+                entry.offset = existing_offset;
+                let rewind = i64::try_from(entry.size)
+                    .map_err(|_| Error::from(pkgar_core::Error::Overflow))?;
+                archive_file
+                    .seek(SeekFrom::Current(-rewind))
+                    .map_err(wrap_io_err!(archive_path, "Seeking back duplicate entry"))?;
+            } else {
+                seen_blobs.insert(blob_key, entry.offset());
+            };
+
             header_hasher.update_rayon(bytemuck::bytes_of(entry));
         }
+
+        let final_len = data_start
+            .checked_add(data_offset)
+            .ok_or(pkgar_core::Error::Overflow)
+            .map_err(Error::from)?;
+        archive_file
+            .set_len(final_len)
+            .map_err(wrap_io_err!(archive_path, "Truncating archive"))?;
 
         Ok(archive_file)
     }
@@ -372,6 +405,7 @@ impl PackageCreator {
         let mut pending: BTreeMap<usize, EncodedEntry<Vec<u8>>> = BTreeMap::new();
         let mut next_to_write = 0usize;
         let mut data_offset: u64 = 0;
+        let mut seen_blobs: HashMap<([u8; 32], u64, u64), u64> = HashMap::new();
 
         while finished_workers < num_workers {
             match msg_rx.recv() {
@@ -381,18 +415,29 @@ impl PackageCreator {
                 Ok(EncodeMsg::Done(idx, Ok(encoded))) => {
                     pending.insert(idx, encoded);
                     while let Some(ready) = pending.remove(&next_to_write) {
-                        archive_file
-                            .write_all(&ready.buffer)
-                            .map_err(wrap_io_err!(archive_path, "Writing compressed entry"))?;
+                        let blob_key = (ready.entry.blake3, ready.unpacked_len, ready.entry.size);
+                        let entry_offset = if let Some(&existing_offset) = seen_blobs.get(&blob_key)
+                        {
+                            // duplicate file
+                            drop(ready.buffer);
+                            existing_offset
+                        } else {
+                            archive_file
+                                .write_all(&ready.buffer)
+                                .map_err(wrap_io_err!(archive_path, "Writing compressed entry"))?;
+                            drop(ready.buffer);
+
+                            let new_offset = data_offset;
+                            seen_blobs.insert(blob_key, new_offset);
+                            data_offset = data_offset
+                                .checked_add(ready.entry.size)
+                                .ok_or(pkgar_core::Error::Overflow)
+                                .map_err(Error::from)?;
+                            new_offset
+                        };
 
                         let mut entry = ready.entry;
-                        drop(ready.buffer);
-
-                        entry.offset = data_offset;
-                        data_offset = data_offset
-                            .checked_add(ready.entry.size)
-                            .ok_or(pkgar_core::Error::Overflow)
-                            .map_err(Error::from)?;
+                        entry.offset = entry_offset;
                         header_hasher.update_rayon(bytemuck::bytes_of(&entry));
                         entries[next_to_write] = entry;
                         next_to_write += 1;
