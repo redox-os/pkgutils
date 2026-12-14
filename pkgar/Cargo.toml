@@ -2,9 +2,9 @@
 name = "pkgar"
 version.workspace = true
 description = "Redox Package Archive"
-license = "MIT"
-authors = ["Jeremy Soller <jackpot51@gmail.com>", "Wesley Hershberger <mggmugginsmc@gmail.com>"]
-repository = "https://gitlab.redox-os.org/redox-os/pkgar"
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
 edition.workspace = true
 
 [[bin]]
