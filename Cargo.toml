@@ -14,9 +14,8 @@ default-members = [
 
 [workspace.package]
 version = "0.3.3"
-description = "Redox Packaging Utilities"
 license = "MIT"
-authors = ["Jeremy Soller <jackpot51@gmail.com>"]
+authors = ["Jeremy Soller <jackpot51@gmail.com>", "Wesley Hershberger <mggmugginsmc@gmail.com>"]
 repository = "https://gitlab.redox-os.org/redox-os/pkgutils"
 edition = "2024"
 
