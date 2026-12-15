@@ -2,9 +2,9 @@
 name = "pkgar-keys"
 version.workspace = true
 description = "Key management tool/library for pkgar"
-license = "MIT"
-authors = ["Wesley Hershberger <mggmugginsmc@gmail.com>"]
-repository = "https://gitlab.redox-os.org/redox-os/pkgar"
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
 readme = "README.md"
 edition.workspace = true
 
