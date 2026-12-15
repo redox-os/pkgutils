@@ -17,6 +17,7 @@ enum BatchMsg<S, E> {
 pub struct WorkerPool {
     tx: Option<mpsc::Sender<Job>>,
     workers: Vec<thread::JoinHandle<()>>,
+    threads: usize,
 }
 
 impl WorkerPool {
@@ -25,6 +26,7 @@ impl WorkerPool {
             return Self {
                 tx: None,
                 workers: Vec::new(),
+                threads: 1,
             };
         }
 
@@ -52,6 +54,7 @@ impl WorkerPool {
         Self {
             tx: Some(tx),
             workers,
+            threads,
         }
     }
 
@@ -59,6 +62,10 @@ impl WorkerPool {
         if let Some(tx) = &self.tx {
             let _ = tx.send(Box::new(job));
         }
+    }
+
+    pub fn threads(&self) -> usize {
+        self.threads
     }
 
     /// Distributes `items` across `worker_states`.

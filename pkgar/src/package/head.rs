@@ -92,4 +92,21 @@ impl PackageSrc for PackageHead {
             .read(&mut buf[..end])
             .map_err(wrap_io_err!(entry_path.clone(), "Read entry"))
     }
+
+    fn reopen(&self) -> Result<Self, Self::Err>
+    where
+        Self: Sized,
+    {
+        let file = OpenOptions::new()
+            .read(true)
+            .open(&self.head_path)
+            .map_err(wrap_io_err!(self.head_path.clone(), "Reopen head"))?;
+
+        Ok(Self {
+            head_path: self.head_path.clone(),
+            root_path: self.root_path.clone(),
+            src: BufReader::new(file),
+            header: self.header,
+        })
+    }
 }

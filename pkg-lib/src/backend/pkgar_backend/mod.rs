@@ -28,7 +28,6 @@ pub struct PkgarBackend {
     checkpoint: Option<(usize, usize)>,
     keys_synced: bool,
     skip_local_check: bool,
-    threads: usize,
     pool: WorkerPool,
     callback: Rc<RefCell<dyn Callback>>,
 }
@@ -61,7 +60,6 @@ impl PkgarBackend {
             packages,
             repo_manager,
             pool: WorkerPool::new(threads),
-            threads,
             checkpoint: None,
             // packages_lock,
             commits: Transaction::new(),
@@ -177,8 +175,9 @@ impl PkgarBackend {
             .borrow_mut()
             .extract_start(package, items.len());
 
-        let mut worker_states = Vec::with_capacity(self.threads);
-        for _ in 0..self.threads {
+        let pool = &self.pool;
+        let mut worker_states = Vec::with_capacity(pool.threads());
+        for _ in 0..pool.threads() {
             match pkg.reopen().map_err(Error::from) {
                 Ok(p) => worker_states.push((p, Transaction::new())),
                 Err(e) => {
@@ -191,7 +190,7 @@ impl PkgarBackend {
         let base_dir = self.install_path.base_dir.clone();
         let skip_local_check = self.skip_local_check;
 
-        let (states, first_err) = self.pool.run_batch(
+        let (states, first_err) = pool.run_batch(
             items,
             worker_states,
             move |(worker_pkg, local_tx), item| {

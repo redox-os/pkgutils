@@ -45,7 +45,7 @@ else
         create $create_flag \
         --skey "$SKEY" \
         --archive "$ARCHIVE" \
-        pkgar/src
+        pkgar
 
     stat -c %s "$ARCHIVE"
 fi
@@ -76,7 +76,7 @@ time target/$build/pkgar \
     "$EXTRACT_DIR"
 
 if [[ "$remote" -eq 0 ]]; then
-    diff -ruwN pkgar/src "$EXTRACT_DIR"
+    diff -ruwN pkgar "$EXTRACT_DIR"
 fi
 
 time target/$build/pkgar \
@@ -87,7 +87,7 @@ time target/$build/pkgar \
     "$EXTRACT_DIR"
 
 if [[ "$remote" -eq 0 ]]; then
-    diff -ruwN pkgar/src "$EXTRACT_DIR"
+    diff -ruwN pkgar "$EXTRACT_DIR"
 fi
 
 time target/$build/pkgar \

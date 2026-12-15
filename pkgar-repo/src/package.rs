@@ -82,4 +82,14 @@ impl PackageSrc for PackageUrl<'_> {
     fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> Result<usize, Self::Err> {
         PackageUrlReader::new(self.client, &self.url, self.len).read_at(offset, buf)
     }
+
+    fn reopen(&self) -> Result<Self, Self::Err> {
+        Ok(Self {
+            client: self.client,
+            url: self.url.clone(),
+            header: self.header.clone(),
+            len: self.len,
+            cache: None,
+        })
+    }
 }

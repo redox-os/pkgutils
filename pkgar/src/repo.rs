@@ -97,6 +97,16 @@ impl PackageSrc for GenericPackage {
             GenericPackage::Url(package_url) => package_url.header(),
         }
     }
+
+    fn reopen(&self) -> Result<Self, Self::Err>
+    where
+        Self: Sized,
+    {
+        Ok(match self {
+            GenericPackage::File(package_file) => GenericPackage::File(package_file.reopen()?),
+            GenericPackage::Url(package_url) => GenericPackage::Url(package_url.reopen()?),
+        })
+    }
 }
 
 impl PackageSrcExt<GenericReader> for GenericPackage {

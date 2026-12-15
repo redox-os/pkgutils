@@ -1,7 +1,6 @@
 //! Extention traits for base types defined in `pkgar-core`.
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
-use std::fs::File;
 use std::io::{self, Read, Seek, Take, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path};
@@ -87,8 +86,8 @@ impl EntryExt for Entry {
 
 pub trait PackageSrcExt<R>
 where
-    Self: PackageSrc + Sized,
-    R: Read + Seek,
+    Self: PackageSrc + Sized + Send,
+    R: Read + Seek + Send,
 {
     /// Get the path corresponding to this `PackageSrc`.
     fn path(&self) -> std::borrow::Cow<'_, str>;
@@ -209,7 +208,7 @@ pub enum DataReaderKind<R> {
     LZMA2(lzma_rust2::Lzma2Reader<Take<R>>),
 }
 
-impl<R: Read + Seek> DataReader<R> {
+impl<R: Read + Seek + Send> DataReader<R> {
     pub fn new(header: &Header, mut file: R, len: u64) -> std::io::Result<Self> {
         let mut unpacked_size = len;
         let inner = match header.flags.packaging() {
@@ -269,46 +268,73 @@ impl<R: Read> Read for DataReader<R> {
 }
 /// Implements writer based on data flags
 #[expect(clippy::large_enum_variant, reason = "too short-lived to use heap")]
-pub enum DataWriter {
-    Uncompressed(File),
-    LZMA2(lzma_rust2::Lzma2Writer<File>),
+pub enum DataWriter<W: Write> {
+    Uncompressed(W),
+    LZMA2(lzma_rust2::Lzma2Writer<W>),
 }
 
-impl Write for DataWriter {
+impl<W: Write> Write for DataWriter<W> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         match self {
-            Self::Uncompressed(file) => file.write(buf),
+            Self::Uncompressed(w) => w.write(buf),
             Self::LZMA2(xz_encoder) => xz_encoder.write(buf),
         }
     }
 
     fn flush(&mut self) -> io::Result<()> {
         match self {
-            Self::Uncompressed(file) => file.flush(),
+            Self::Uncompressed(w) => w.flush(),
             Self::LZMA2(xz_encoder) => xz_encoder.flush(),
         }
     }
 }
 
-impl DataWriter {
-    pub fn new(header: Packaging, mut file: File, len: u64) -> std::io::Result<Self> {
+impl<W: Write> DataWriter<W> {
+    pub fn new(header: Packaging, mut writer: W, len: u64) -> std::io::Result<Self> {
         let writer = match header {
             Packaging::LZMA2 => {
-                file.write_all(&len.to_le_bytes())?;
+                writer.write_all(&len.to_le_bytes())?;
                 Self::LZMA2(lzma_rust2::Lzma2Writer::new(
-                    file,
+                    writer,
                     lzma_rust2::Lzma2Options::with_preset(5),
                 ))
             }
-            _ => Self::Uncompressed(file),
+            _ => Self::Uncompressed(writer),
         };
         Ok(writer)
     }
 
-    pub fn finish(self) -> std::io::Result<File> {
+    pub fn finish(self) -> std::io::Result<W> {
         match self {
-            Self::Uncompressed(file) => Ok(file),
+            Self::Uncompressed(w) => Ok(w),
             Self::LZMA2(xz_encoder) => xz_encoder.finish(),
         }
+    }
+}
+
+pub struct CountingWriter<W: Write> {
+    inner: W,
+    written: u64,
+}
+
+impl<W: Write> CountingWriter<W> {
+    pub fn new(inner: W) -> Self {
+        Self { inner, written: 0 }
+    }
+
+    pub fn into_inner(self) -> (W, u64) {
+        (self.inner, self.written)
+    }
+}
+
+impl<W: Write> Write for CountingWriter<W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let n = self.inner.write(buf)?;
+        self.written += n as u64;
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
     }
 }
