@@ -58,7 +58,7 @@ impl PackageFile {
         mut src: R,
     ) -> Result<R, Error>
     where
-        R: Read + Seek,
+        R: Read + Seek + Send,
     {
         let head_path = head_path.as_ref();
         if let Some(data_path) = data_path_opt {
@@ -101,7 +101,7 @@ impl PackageFile {
         header: Header,
     ) -> Result<R, Error>
     where
-        R: Read + Seek,
+        R: Read + Seek + Send,
     {
         let mut buf = vec![0; READ_WRITE_HASH_BUF_SIZE];
         for entry in entries {
@@ -135,16 +135,6 @@ impl PackageFile {
 
         Ok(pkg_file)
     }
-
-    pub fn reopen(&self) -> Result<Self, Error> {
-        let file =
-            fs::File::open(&self.path).map_err(wrap_io_err!(self.path, "Re-opening file"))?;
-        Ok(Self {
-            path: self.path.clone(),
-            src: Some(BufReader::new(file)),
-            header: self.header,
-        })
-    }
 }
 
 impl PackageSrc for PackageFile {
@@ -163,6 +153,16 @@ impl PackageSrc for PackageFile {
         src.read_exact(buf)
             .map_err(wrap_io_err!("Read at read_at"))?;
         Ok(buf.len())
+    }
+
+    fn reopen(&self) -> Result<Self, Self::Err> {
+        let file =
+            fs::File::open(&self.path).map_err(wrap_io_err!(self.path, "Re-opening file"))?;
+        Ok(Self {
+            path: self.path.clone(),
+            src: Some(BufReader::new(file)),
+            header: self.header,
+        })
     }
 }
 

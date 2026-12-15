@@ -166,6 +166,7 @@ fn cli() -> Result<(), Error> {
                     false => pkgar_core::Packaging::Uncompressed,
                 },
             ),
+            None,
         ),
         Some(("extract", sub_matches)) => {
             if let Some(filter) = sub_matches.get_one::<String>("filter") {

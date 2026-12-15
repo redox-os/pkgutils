@@ -14,6 +14,10 @@ pub trait PackageSrc {
 
     fn header(&self) -> Header;
 
+    fn reopen(&self) -> Result<Self, Self::Err>
+    where
+        Self: Sized;
+
     /// Users of implementors of `PackageSrc` should use `header` instead of `read_header` for
     /// cheap header access.
     /// Implementors of `PackageSrc` should call this function during initialization and store
@@ -111,5 +115,12 @@ impl PackageSrc for PackageBuf<'_> {
         let (start, end) = Self::calculate_range(self.src.len(), offset, buf)?;
         buf.copy_from_slice(&self.src[start..end]);
         Ok(buf.len())
+    }
+
+    fn reopen(&self) -> Result<Self, Self::Err> {
+        Ok(Self {
+            src: self.src,
+            header: self.header,
+        })
     }
 }
