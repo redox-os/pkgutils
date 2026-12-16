@@ -4,11 +4,11 @@ use crate::{
     package::{RemoteName, RemotePackage},
 };
 use serde_derive::{Deserialize, Serialize};
-use std::ops::Not;
 use std::{
     cmp::Ordering,
     collections::{BTreeMap, BTreeSet},
 };
+use std::{ops::Not, path::PathBuf};
 
 /// Contains current user packages state
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -606,6 +606,65 @@ impl TriggerState {
         }
         self.pending_triggers.clear();
         true
+    }
+
+    /// Returns any existing file or dir
+    pub fn find_existing_files(&self, install_path: &PathIndex) -> Option<PathBuf> {
+        for rel in &self.trigger.files {
+            if self.installed_files.contains(rel) {
+                continue;
+            }
+            let Some(path) = install_path.map_path(rel) else {
+                return Some(PathBuf::from(rel));
+            };
+            if std::fs::symlink_metadata(&path).is_ok() {
+                return Some(path);
+            }
+        }
+        for rel in &self.trigger.dirs {
+            if self.installed_dirs.contains(rel) {
+                continue;
+            }
+            let Some(path) = install_path.map_path(rel) else {
+                return Some(PathBuf::from(rel));
+            };
+            if std::fs::symlink_metadata(&path).is_ok() {
+                return Some(path);
+            }
+        }
+        None
+    }
+
+    pub fn collect_existing_outputs(
+        &self,
+        install_path: &PathIndex,
+    ) -> (BTreeSet<String>, BTreeSet<String>) {
+        let mut files = BTreeSet::new();
+        for rel in &self.trigger.files {
+            if let Some(path) = install_path.map_path(rel)
+                && std::fs::symlink_metadata(&path).is_ok_and(|m| !m.is_dir())
+            {
+                files.insert(rel.clone());
+            }
+        }
+
+        let mut dirs = BTreeSet::new();
+        for rel in &self.trigger.dirs {
+            if let Some(path) = install_path.map_path(rel)
+                && std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir())
+            {
+                dirs.insert(rel.clone());
+            }
+        }
+
+        (files, dirs)
+    }
+
+    /// Check if all files and dirs are present
+    pub fn all_outputs_present(&self, install_path: &PathIndex) -> bool {
+        let (files, dirs) = self.collect_existing_outputs(install_path);
+        self.trigger.files.iter().all(|f| files.contains(f))
+            && self.trigger.dirs.iter().all(|d| dirs.contains(d))
     }
 }
 

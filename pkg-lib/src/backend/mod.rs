@@ -4,9 +4,9 @@ pub mod pkgar_backend;
 use std::{io, path::PathBuf};
 use thiserror::Error;
 
-use crate::{PackageName, net_backend::DownloadError, package::PackageError};
 #[cfg(feature = "library")]
-use crate::{PackageState, RemoteName, RemotePath, Repository, package::RemotePackage};
+use crate::{Package, PackageState, RemoteName, RemotePath, Repository, package::RemotePackage};
+use crate::{PackageName, net_backend::DownloadError, package::PackageError};
 
 // todo: make this better
 #[derive(Error, Debug)]
@@ -27,6 +27,12 @@ pub enum Error {
     PackageNotInstalled(PackageName),
     #[error("Package {0:?} name invalid")]
     PackageNameInvalid(String),
+    #[error("Triggers for {0:?} cannot be installed: invalid path of {1:?}")]
+    TriggerInvalidPath(PackageName, PathBuf),
+    #[error("Triggers for {0:?} cannot be installed: conflict in {1:?}")]
+    TriggerConflict(PackageName, PathBuf),
+    #[error("Triggers for {0:?} failed: {1:?}")]
+    TriggerFailed(PackageName, String),
     #[error("{0}")]
     Package(#[from] PackageError),
     #[error("Path {0:?} isn't a Valid Unicode String")]
@@ -103,4 +109,8 @@ pub trait Backend {
     fn abort_to_checkpoint(&mut self) -> Result<usize, Error>;
     /// abort all pending changes
     fn abort_state(&mut self) -> Result<usize, Error>;
+    /// Validate triggers
+    fn validate_triggers(&self, package: &Package) -> Result<(), Error>;
+    /// Run pending triggers
+    fn run_triggers(&mut self) -> Result<usize, Error>;
 }

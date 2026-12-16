@@ -3,7 +3,7 @@ use std::{
     collections::{BTreeMap, VecDeque},
     ffi::{OsStr, OsString},
     fmt,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
 };
 
 use std::ops::Not;
@@ -131,6 +131,41 @@ impl Package {
             source_identifier: self.source_identifier.clone(),
             time_identifier: self.time_identifier.clone(),
         }
+    }
+}
+
+impl Trigger {
+    fn validate_path(rel: &str) -> bool {
+        let mut depth = 0usize;
+        for comp in Path::new(rel).components() {
+            match comp {
+                Component::Normal(seg) => {
+                    if depth == 0 && seg == ".pkg" {
+                        return false;
+                    }
+                    depth += 1
+                }
+                // don't try to normalize this path, just refuse
+                _ => return false,
+            }
+        }
+        // refuse triggers at top root
+        depth >= 2
+    }
+
+    /// Validates all paths declared in a [`Trigger`]
+    pub fn validate(&self) -> Result<(), PathBuf> {
+        for rel in self
+            .files
+            .iter()
+            .chain(self.dirs.iter())
+            .chain(self.action.first())
+        {
+            if !Self::validate_path(rel) {
+                return Err(PathBuf::from(rel));
+            }
+        }
+        Ok(())
     }
 }
 

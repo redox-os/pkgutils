@@ -1,11 +1,18 @@
-use std::{cell::RefCell, fs, path::Path, rc::Rc};
+use std::{
+    cell::RefCell,
+    fs,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    rc::Rc,
+};
 
-use pkgar::{PackageFile, Transaction, WorkerPool};
+use glob::{MatchOptions, Pattern};
+use pkgar::{PackageFile, Transaction, WorkerPool, ext::EntryExt};
 use pkgar_core::PackageSrc;
 
 use super::{Backend, Error};
 use crate::{
-    Package, PackageName, PathIndex, RemoteName, RemotePath, RepoPublicKeyFile,
+    Package, PackageName, PathIndex, RemoteName, RemotePath, RepoPublicKeyFile, TriggerState,
     backend::wrap_io_err,
     callback::Callback,
     package::{RemotePackage, Repository},
@@ -29,6 +36,7 @@ pub struct PkgarBackend {
     keys_synced: bool,
     skip_local_check: bool,
     pool: WorkerPool,
+    skip_triggers: bool,
     callback: Rc<RefCell<dyn Callback>>,
 }
 
@@ -55,6 +63,9 @@ impl PkgarBackend {
             .map(|n| n.get())
             .unwrap_or(1);
 
+        let run_triggers =
+            cfg!(target_os = "redox") && (*install_path.base_dir == *"/" || install_path.use_xdg);
+
         Ok(PkgarBackend {
             install_path,
             packages,
@@ -65,6 +76,7 @@ impl PkgarBackend {
             commits: Transaction::new(),
             keys_synced: false,
             skip_local_check: false,
+            skip_triggers: !run_triggers,
             callback,
         })
     }
@@ -287,11 +299,110 @@ impl PkgarBackend {
         }
         Ok(())
     }
+
+    fn build_trigger_command(&self, exe: &Path, args: &[String]) -> Command {
+        let mut cmd = Command::new(exe);
+        cmd.args(args)
+            .current_dir(&self.install_path.base_dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .env_clear()
+            .env("LC_ALL", "C");
+
+        if self.install_path.use_xdg {
+            let xdg_bin = self.install_path.usr_dir.join("bin");
+            cmd.env("PATH", format!("{}:/usr/bin:/bin", xdg_bin.display()))
+                .env("XDG_CONFIG_HOME", &self.install_path.config_dir)
+                .env("XDG_DATA_HOME", &self.install_path.share_dir);
+        } else {
+            cmd.env("PATH", "/usr/bin:/bin");
+        }
+
+        cmd
+    }
+
+    /// Remove owned files and dirs if triggers are installed
+    fn cleanup_removed_triggers(&self, new_state: &PackageState) {
+        for old_ts in &self.packages.triggers {
+            if !old_ts.installed() {
+                continue;
+            }
+
+            let matching_new = new_state
+                .installed
+                .contains_key(&old_ts.owner)
+                .then(|| {
+                    new_state.triggers.iter().find(|new_ts| {
+                        new_ts.owner == old_ts.owner
+                            && new_ts.trigger.action == old_ts.trigger.action
+                    })
+                })
+                .flatten();
+
+            for rel in &old_ts.installed_files {
+                let still_owned =
+                    matching_new.is_some_and(|new_ts| new_ts.installed_files.contains(rel));
+                if !still_owned && let Some(path) = self.install_path.map_path(rel) {
+                    let _ = fs::remove_file(&path);
+                }
+            }
+            for rel in &old_ts.installed_dirs {
+                let still_owned =
+                    matching_new.is_some_and(|new_ts| new_ts.installed_dirs.contains(rel));
+                if !still_owned && let Some(path) = self.install_path.map_path(rel) {
+                    let _ = fs::remove_dir_all(&path);
+                }
+            }
+        }
+    }
+
+    /// Checks whether any package in `pending_triggers` owns a file matching `trigger.paths`.
+    fn trigger_paths_matched(&self, ts: &TriggerState) -> bool {
+        if ts.trigger.paths.is_empty() {
+            return true;
+        }
+
+        let patterns: Vec<Pattern> = ts
+            .trigger
+            .paths
+            .iter()
+            .filter_map(|p| Pattern::new(p.trim_start_matches('/')).ok())
+            .collect();
+
+        if patterns.is_empty() {
+            return false;
+        }
+
+        let opts = MatchOptions {
+            require_literal_separator: true,
+            ..Default::default()
+        };
+
+        for pkg_name in &ts.pending_triggers {
+            let Ok(mut head) = self.get_package_head(pkg_name) else {
+                return true;
+            };
+            let Ok(entries) = head.read_entries() else {
+                return true;
+            };
+            for entry in entries {
+                let Ok(path) = entry.check_path() else {
+                    continue;
+                };
+                if patterns.iter().any(|pat| pat.matches_path_with(path, opts)) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
 }
 
 impl Backend for PkgarBackend {
     fn install(&mut self, package: RemotePackage) -> Result<(), Error> {
         self.sync_keys()?;
+        self.validate_triggers(&package.package)?;
         if package.package.version.is_empty() {
             return Ok(()); // metapackage
         }
@@ -325,6 +436,10 @@ impl Backend for PkgarBackend {
 
     fn upgrade(&mut self, package: &RemotePackage) -> Result<(), Error> {
         self.sync_keys()?;
+        self.validate_triggers(&package.package)?;
+        if package.package.version.is_empty() {
+            return Ok(()); // metapackage
+        }
 
         let name = &package.package.name;
         let mut old = self.get_package_head(name)?;
@@ -392,6 +507,11 @@ impl Backend for PkgarBackend {
     }
 
     fn commit_state(&mut self, new_state: PackageState) -> Result<usize, Error> {
+        for ts in &new_state.triggers {
+            ts.trigger
+                .validate()
+                .map_err(|bad| Error::TriggerInvalidPath(ts.owner.clone(), bad))?;
+        }
         let mut transaction = core::mem::replace(&mut self.commits, Transaction::new());
         self.callback
             .borrow_mut()
@@ -403,6 +523,8 @@ impl Backend for PkgarBackend {
             }
         }
         self.callback.borrow_mut().commit_end();
+
+        self.cleanup_removed_triggers(&new_state);
 
         self.packages = new_state;
         for (k, v) in &self.repo_manager.remote_map {
@@ -456,5 +578,130 @@ impl Backend for PkgarBackend {
         self.commits = transaction;
 
         Ok(total)
+    }
+
+    fn validate_triggers(&self, package: &Package) -> Result<(), Error> {
+        for trigger in &package.triggers {
+            trigger
+                .validate()
+                .map_err(|bad| Error::TriggerInvalidPath(package.name.clone(), bad))?;
+        }
+        Ok(())
+    }
+
+    fn run_triggers(&mut self) -> Result<usize, Error> {
+        if self.skip_triggers {
+            return Ok(0);
+        }
+
+        let mut triggers = std::mem::take(&mut self.packages.triggers);
+        let mut executed = 0usize;
+        let mut updated = false;
+        let mut first_err: Option<Error> = None;
+
+        for ts in &mut triggers {
+            if ts.triggered() {
+                continue;
+            }
+
+            let res: Result<(), Error> = (|| {
+                if !self.trigger_paths_matched(ts) {
+                    ts.mark_done();
+                    updated = true;
+                    return Ok(());
+                }
+
+                if let Some(existing) = ts.find_existing_files(&self.install_path) {
+                    if ts.trigger.once && ts.all_outputs_present(&self.install_path) {
+                        ts.mark_done();
+                        updated = true;
+                        return Ok(());
+                    }
+                    return Err(Error::TriggerConflict(ts.owner.clone(), existing));
+                }
+
+                if ts.trigger.once
+                    && (!ts.trigger.files.is_empty() || !ts.trigger.dirs.is_empty())
+                    && ts.all_outputs_present(&self.install_path)
+                {
+                    ts.mark_done();
+                    updated = true;
+                    return Ok(());
+                }
+
+                let Some((cmd_rel, args)) = ts.trigger.action.split_first() else {
+                    ts.mark_done();
+                    updated = true;
+                    return Ok(());
+                };
+
+                let Some(exe) = self.install_path.map_path(cmd_rel) else {
+                    return Err(Error::TriggerInvalidPath(
+                        ts.owner.clone(),
+                        PathBuf::from(cmd_rel),
+                    ));
+                };
+
+                let output = self.build_trigger_command(&exe, args).output();
+                let failure = match output {
+                    Ok(out) => {
+                        let (present_files, present_dirs) =
+                            ts.collect_existing_outputs(&self.install_path);
+                        let all_present =
+                            ts.trigger.files.iter().all(|f| present_files.contains(f))
+                                && ts.trigger.dirs.iter().all(|d| present_dirs.contains(d));
+
+                        if ts.mark_installed(present_files, present_dirs) {
+                            updated = true;
+                        }
+
+                        if out.status.success() {
+                            if all_present || ts.trigger.loose {
+                                None
+                            } else {
+                                Some("expected trigger output files/dirs are missing".to_string())
+                            }
+                        } else {
+                            let stderr = String::from_utf8_lossy(&out.stderr);
+                            let msg = stderr.trim();
+                            if msg.is_empty() {
+                                Some(format!("exited with status {}", out.status))
+                            } else {
+                                Some(format!("exited with status {}: {msg}", out.status))
+                            }
+                        }
+                    }
+                    Err(e) => Some(format!("failed to spawn {}: {e}", exe.display())),
+                };
+
+                match failure {
+                    None => {
+                        ts.mark_done();
+                        executed += 1;
+                        updated = true;
+                        Ok(())
+                    }
+                    Some(reason) => Err(Error::TriggerFailed(ts.owner.clone(), reason)),
+                }
+            })();
+
+            if let Err(err) = res {
+                eprintln!("{err}");
+                if !self.skip_local_check {
+                    first_err.get_or_insert(err);
+                }
+            }
+        }
+
+        self.packages.triggers = triggers;
+
+        if updated {
+            self.packages.to_sysroot(&self.install_path)?;
+        }
+        if let Some(err) = first_err {
+            return Err(err);
+        }
+
+        Ok(executed)
     }
 }
