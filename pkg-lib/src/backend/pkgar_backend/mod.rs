@@ -322,41 +322,6 @@ impl PkgarBackend {
         cmd
     }
 
-    /// Remove owned files and dirs if triggers are installed
-    fn cleanup_removed_triggers(&self, new_state: &PackageState) {
-        for old_ts in &self.packages.triggers {
-            if !old_ts.installed() {
-                continue;
-            }
-
-            let matching_new = new_state
-                .installed
-                .contains_key(&old_ts.owner)
-                .then(|| {
-                    new_state.triggers.iter().find(|new_ts| {
-                        new_ts.owner == old_ts.owner
-                            && new_ts.trigger.action == old_ts.trigger.action
-                    })
-                })
-                .flatten();
-
-            for rel in &old_ts.installed_files {
-                let still_owned =
-                    matching_new.is_some_and(|new_ts| new_ts.installed_files.contains(rel));
-                if !still_owned && let Some(path) = self.install_path.map_path(rel) {
-                    let _ = fs::remove_file(&path);
-                }
-            }
-            for rel in &old_ts.installed_dirs {
-                let still_owned =
-                    matching_new.is_some_and(|new_ts| new_ts.installed_dirs.contains(rel));
-                if !still_owned && let Some(path) = self.install_path.map_path(rel) {
-                    let _ = fs::remove_dir_all(&path);
-                }
-            }
-        }
-    }
-
     /// Checks whether any package in `pending_triggers` owns a file matching `trigger.paths`.
     fn trigger_paths_matched(&self, ts: &TriggerState) -> bool {
         if ts.trigger.paths.is_empty() {
@@ -506,7 +471,7 @@ impl Backend for PkgarBackend {
         }
     }
 
-    fn commit_state(&mut self, new_state: PackageState) -> Result<usize, Error> {
+    fn commit_state(&mut self, mut new_state: PackageState) -> Result<usize, Error> {
         for ts in &new_state.triggers {
             ts.trigger
                 .validate()
@@ -524,16 +489,16 @@ impl Backend for PkgarBackend {
         }
         self.callback.borrow_mut().commit_end();
 
-        self.cleanup_removed_triggers(&new_state);
-
-        self.packages = new_state;
         for (k, v) in &self.repo_manager.remote_map {
             let Some(pubkey) = v.pubkey else {
-                return Err(Error::RepoNotLoaded(k.to_string()));
+                continue; // very unlikely
             };
             let pk = RepoPublicKeyFile::new(pubkey);
-            self.packages.pubkeys.insert(k.to_string(), pk);
+            new_state.pubkeys.insert(k.to_string(), pk);
         }
+        let old_state = core::mem::replace(&mut self.packages, new_state);
+        self.packages
+            .cleanup_removed_triggers(&old_state.triggers, &self.install_path);
         self.packages.to_sysroot(&self.install_path)?;
         Ok(transaction.total_committed())
     }

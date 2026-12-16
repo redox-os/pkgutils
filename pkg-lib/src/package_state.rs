@@ -233,13 +233,18 @@ impl PackageState {
         missing_deps
     }
 
-    /// Insert or update a single package, used by cookbok. Returns `true` if state changed.
-    pub fn install_unchecked(&mut self, rpkg: &RemotePackage, default_manual: bool) -> bool {
+    /// Insert or update a single package, used by cookbok. Returns [`Some`]
+    /// if state changed with old triggers possibly to cleanup later.
+    pub fn install_unchecked(
+        &mut self,
+        rpkg: &RemotePackage,
+        default_manual: bool,
+    ) -> Option<Vec<TriggerState>> {
         let pkg = &rpkg.package;
 
         let (manual, old_deps, mut dependents) = match self.installed.get(&pkg.name) {
             Some(existing) if existing.blake3 == pkg.blake3 && self.owned_triggers_match(pkg) => {
-                return false;
+                return None;
             }
             Some(existing) => (
                 existing.manual,
@@ -274,7 +279,7 @@ impl PackageState {
             }
         }
 
-        self.sync_owned_triggers(pkg);
+        let old_triggers = self.sync_owned_triggers(pkg);
 
         let deps = self.collect_all_dependencies(&pkg.name);
         for ts in &mut self.triggers {
@@ -294,7 +299,7 @@ impl PackageState {
             }
         }
 
-        true
+        Some(old_triggers)
     }
 
     // mutably remove packages from the graph.
@@ -426,7 +431,7 @@ impl PackageState {
     }
 
     /// Replace triggers owned by `pkg`, preserving any pending triggers
-    fn sync_owned_triggers(&mut self, pkg: &Package) {
+    fn sync_owned_triggers(&mut self, pkg: &Package) -> Vec<TriggerState> {
         let mut old_owned = Vec::new();
         self.triggers.retain(|ts| {
             if ts.owner == pkg.name {
@@ -473,6 +478,8 @@ impl PackageState {
             }
             self.triggers.push(state);
         }
+
+        old_owned
     }
 
     /// Returns all triggers owned by [`TriggerState::owner`]
@@ -481,6 +488,44 @@ impl PackageState {
         owner: &'a PackageName,
     ) -> impl Iterator<Item = &'a TriggerState> {
         self.triggers.iter().filter(move |ts| &ts.owner == owner)
+    }
+
+    pub fn cleanup_removed_triggers(
+        &self,
+        old_triggers: &[TriggerState],
+        install_path: &PathIndex,
+    ) {
+        for old_ts in old_triggers {
+            if !old_ts.installed() {
+                continue;
+            }
+
+            let matching_new = self
+                .installed
+                .contains_key(&old_ts.owner)
+                .then(|| {
+                    self.triggers.iter().find(|new_ts| {
+                        new_ts.owner == old_ts.owner
+                            && new_ts.trigger.action == old_ts.trigger.action
+                    })
+                })
+                .flatten();
+
+            for rel in &old_ts.installed_files {
+                let still_owned =
+                    matching_new.is_some_and(|new_ts| new_ts.installed_files.contains(rel));
+                if !still_owned && let Some(path) = install_path.map_path(rel) {
+                    let _ = std::fs::remove_file(&path);
+                }
+            }
+            for rel in &old_ts.installed_dirs {
+                let still_owned =
+                    matching_new.is_some_and(|new_ts| new_ts.installed_dirs.contains(rel));
+                if !still_owned && let Some(path) = install_path.map_path(rel) {
+                    let _ = std::fs::remove_dir_all(&path);
+                }
+            }
+        }
     }
 
     // Diff between old and new state, returns list of installed and uninstalled packages
