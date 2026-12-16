@@ -22,6 +22,7 @@ hex = { version = "0.4", features = ["serde"] }
 indicatif = { version = "0.18", optional = true, default-features = false }
 pkgar = { path = "../pkgar", optional = true, version = "0.3.3" }
 pkgar-core = { path = "../pkgar-core", optional = true, version = "0.3.3" }
+glob = { optional = true, version = "0.3" }
 serde = "1"
 serde_derive = "1"
 thiserror = "2"
@@ -30,7 +31,7 @@ toml = "1"
 [features]
 default = ["library"]
 indicatif = ["dep:indicatif"]
-library = ["dirs", "pkgar", "pkgar-core", "ureq"]
+library = ["dirs", "glob", "pkgar", "pkgar-core", "ureq"]
 
 [dependencies.ureq]
 version = "3.4"
