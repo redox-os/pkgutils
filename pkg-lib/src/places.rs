@@ -1,7 +1,5 @@
-#[cfg(feature = "library")]
-use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
-
 use std::path::{Path, PathBuf};
+use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
 
 /// Path where it determines where to install and other operations
 #[derive(Clone, Debug)]
@@ -93,28 +91,67 @@ impl PathIndex {
     }
     #[cfg(feature = "library")]
     pub fn map_entry(&self, mut entry: pkgar_core::Entry) -> Option<pkgar_core::Entry> {
-        if entry.path.starts_with(b".pkg/") {
+        entry.path = self.map_path_inner(entry.path)?;
+        Some(entry)
+    }
+
+    pub fn map_path(&self, entry: &str) -> Option<PathBuf> {
+        self.map_path_bytes(entry.as_bytes())
+            .map(|p| self.base_dir.join(p))
+    }
+
+    #[cfg(feature = "library")]
+    fn map_path_inner(&self, mut path: [u8; 256]) -> Option<[u8; 256]> {
+        let len = path.iter().position(|&b| b == 0).unwrap_or(path.len());
+        let path_slice = &path[..len];
+
+        if path_slice.starts_with(b".pkg/") {
             return None; // internal pkg items (e.g. postinstall)
         } else if !self.use_xdg {
-            return Some(entry);
+            return Some(path);
         }
 
-        let mut mapping = None;
-        let paths: [(&[u8], &PathBuf); _] = [
-            (b"etc/", &self.config_dir),
-            (b"usr/share/", &self.share_dir),
-            (b"usr/bin/", &self.usr_dir.join("bin")),
-            (b"usr/games/", &self.usr_dir.join("games")),
-            (b"usr/include/", &self.usr_dir.join("include")),
-            (b"usr/lib/", &self.usr_dir.join("lib")),
-            (b"usr/libexec/", &self.usr_dir.join("libexec")),
+        let mapped = self.map_path_bytes(path_slice)?;
+        let new_bytes = mapped.as_os_str().as_bytes();
+
+        if new_bytes.len() > path.len() {
+            // TODO: properly handle this?
+            return None;
+        }
+
+        path[..new_bytes.len()].copy_from_slice(new_bytes);
+        path[new_bytes.len()..].fill(0);
+
+        Some(path)
+    }
+
+    fn map_path_bytes(&self, path: &[u8]) -> Option<PathBuf> {
+        if path.starts_with(b".pkg/") {
+            return None; // internal pkg items (e.g. postinstall)
+        } else if !self.use_xdg {
+            return Some(PathBuf::from(OsStr::from_bytes(path)));
+        }
+
+        let paths: &[(&[u8], &Path, &str)] = &[
+            (b"etc/", &self.config_dir, ""),
+            (b"usr/share/", &self.share_dir, ""),
+            (b"usr/bin/", &self.usr_dir, "bin"),
+            (b"usr/games/", &self.usr_dir, "games"),
+            (b"usr/include/", &self.usr_dir, "include"),
+            (b"usr/lib/", &self.usr_dir, "lib"),
+            (b"usr/libexec/", &self.usr_dir, "libexec"),
         ];
-        for (path, dir) in paths {
-            if entry.path.starts_with(path) {
-                if self.config_dir == Path::new(dir) {
-                    return Some(entry); // identical
-                }
-                mapping = Some((path.len(), dir.clone()));
+
+        let mut mapping = None;
+        for &(prefix, base, sub) in paths {
+            if path.starts_with(prefix) {
+                let dir = if sub.is_empty() {
+                    base.to_path_buf()
+                } else {
+                    base.join(sub)
+                };
+                mapping = Some((prefix.len(), dir));
+                break;
             }
         }
 
@@ -122,28 +159,13 @@ impl PathIndex {
             // invalid entry, TODO: error out
             println!(
                 "skipping entry due to invalid location: {}",
-                OsStr::from_bytes(entry.path_bytes()).display()
+                OsStr::from_bytes(path).display()
             );
             return None;
         };
 
-        let path_slice = entry.path_bytes();
-        let remainder = &path_slice[prefix_len..];
-
-        base_dir.push(OsStr::from_bytes(remainder));
-
-        let new_path_bytes = base_dir.as_os_str().as_bytes();
-
-        if new_path_bytes.len() > 256 {
-            // TODO: properly handle this?
-            return None;
-        }
-
-        let mut new_array = [0u8; 256];
-        new_array[..new_path_bytes.len()].copy_from_slice(new_path_bytes);
-
-        entry.path = new_array;
-        Some(entry)
+        base_dir.push(OsStr::from_bytes(&path[prefix_len..]));
+        Some(base_dir)
     }
 }
 

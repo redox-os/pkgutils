@@ -90,6 +90,9 @@ enum Commands {
     /// list installed packages
     List,
 
+    /// Run pending triggers
+    Trigger,
+
     /// Test if remote repository is working
     Test,
 
@@ -304,6 +307,16 @@ fn execute_command(
         }
         Commands::Test => unreachable!(),
         Commands::CpuTest => unreachable!(),
+        Commands::Trigger => {
+            let done = library.run_triggers()?;
+            if done > 0 {
+                println!(
+                    "\npkgutils: Successfully run {} {}",
+                    done,
+                    if done == 1 { "trigger" } else { "triggers" }
+                );
+            }
+        }
     }
 
     if needs_apply {
@@ -312,6 +325,14 @@ fn execute_command(
                 eprintln!("Cannot aborting: {:#?}", e);
             }
             return Err(e.into());
+        }
+        let done = library.run_triggers()?;
+        if done > 0 {
+            println!(
+                "Successfully run {} {}",
+                done,
+                if done == 1 { "trigger" } else { "triggers" }
+            );
         }
     }
 

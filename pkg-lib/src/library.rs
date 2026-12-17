@@ -287,4 +287,11 @@ impl Library {
             remote,
         })
     }
+
+    /// Runs any pending triggers in the current PackageState
+    pub fn run_triggers(&mut self) -> Result<usize, Error> {
+        let ran = self.backend.run_triggers()?;
+        self.package_state = self.backend.get_package_state();
+        Ok(ran)
+    }
 }

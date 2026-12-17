@@ -3,8 +3,10 @@ use std::{
     collections::{BTreeMap, VecDeque},
     ffi::{OsStr, OsString},
     fmt,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
 };
+
+use std::ops::Not;
 
 use serde_derive::{Deserialize, Serialize};
 
@@ -54,6 +56,35 @@ pub struct Package {
     pub network_size: u64,
     /// dependencies
     pub depends: Vec<PackageName>,
+    /// post-install triggers owned by this package
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub triggers: Vec<Trigger>,
+}
+
+#[derive(Serialize, Deserialize, Default, Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(default)]
+pub struct Trigger {
+    /// files as input of this trigger (glob patterns)
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub paths: Vec<String>,
+    /// files may owned (generated) by this trigger
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
+    /// dirs may owned (generated) by this trigger (e.g. caches)
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub dirs: Vec<String>,
+    /// command to run, first arg must be relative to root
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub action: Vec<String>,
+    /// whether to allow trigger failed or some files/dirs absent
+    #[serde(skip_serializing_if = "<&bool>::not")]
+    pub loose: bool,
+    /// whether trigger will be skipped once all files/dirs present
+    #[serde(skip_serializing_if = "<&bool>::not")]
+    pub once: bool,
+    /// whether dependent files may affect files/dirs content
+    #[serde(skip_serializing_if = "<&bool>::not")]
+    pub upward: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -100,6 +131,41 @@ impl Package {
             source_identifier: self.source_identifier.clone(),
             time_identifier: self.time_identifier.clone(),
         }
+    }
+}
+
+impl Trigger {
+    fn validate_path(rel: &str) -> bool {
+        let mut depth = 0usize;
+        for comp in Path::new(rel).components() {
+            match comp {
+                Component::Normal(seg) => {
+                    if depth == 0 && seg == ".pkg" {
+                        return false;
+                    }
+                    depth += 1
+                }
+                // don't try to normalize this path, just refuse
+                _ => return false,
+            }
+        }
+        // refuse triggers at top root
+        depth >= 2
+    }
+
+    /// Validates all paths declared in a [`Trigger`]
+    pub fn validate(&self) -> Result<(), PathBuf> {
+        for rel in self
+            .files
+            .iter()
+            .chain(self.dirs.iter())
+            .chain(self.action.first())
+        {
+            if !Self::validate_path(rel) {
+                return Err(PathBuf::from(rel));
+            }
+        }
+        Ok(())
     }
 }
 
