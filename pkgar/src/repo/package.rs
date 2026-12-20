@@ -1,4 +1,4 @@
-use crate::{Error, cursor::BufCacheReader, reader::PackageUrlReader};
+use crate::{Error, repo::cursor::BufCacheReader, repo::reader::PackageUrlReader};
 use pkgar_core::{Header, PackageSrc, PublicKey, Zeroable};
 
 pub type PackageUrlCache<'a> = BufCacheReader<PackageUrlReader<'a>>;
