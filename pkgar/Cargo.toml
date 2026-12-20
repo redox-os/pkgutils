@@ -17,7 +17,7 @@ clap = { version = "4", optional = true, features = ["cargo"] }
 lzma-rust2 = "0.20"
 pkgar-core = { path = "../pkgar-core", version = "0.3.3" }
 pkgar-keys = { path = "../pkgar-keys", version = "0.3.3" }
-pkgar-repo = { path = "../pkgar-repo", optional = true, version = "0.3.3" }
+ureq = { version = "3.4", optional = true, default-features = false, features = ["rustls"] }
 thiserror = "2"
 
 [dependencies.blake3]
@@ -30,8 +30,6 @@ copy_dir = "0.1"
 tempfile = "3"
 
 [features]
-default = ["std"]
-cli = ["clap", "std", "pkgar-keys/cli"]
-repo = ["pkgar-repo"]
-# TODO: not used, remove
-std = []
+default = []
+cli = ["clap", "pkgar-keys/cli"]
+repo = ["ureq"]

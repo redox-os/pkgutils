@@ -31,7 +31,7 @@ pub enum Error {
     Keys(#[from] pkgar_keys::Error),
     #[error(transparent)]
     #[cfg(feature = "repo")]
-    Repo(#[from] pkgar_repo::Error),
+    Ureq(#[from] ureq::Error),
     #[error("{source} ({path:?}) {context:?}")]
     Io {
         #[source]

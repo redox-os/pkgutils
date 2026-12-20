@@ -3,21 +3,44 @@ use std::{
     io::{Read, Result as IoResult, Seek, SeekFrom},
     path::Path,
     sync::OnceLock,
+    time::Duration,
 };
 
 use crate::{Error, PackageFile, ext::PackageSrcExt};
 use pkgar_core::{Header, PackageSrc, PublicKey};
 use pkgar_keys::PublicKeyFile;
-use pkgar_repo::{PackageUrl, PublicKeyRemote};
+
+pub use self::key::*;
+pub use self::package::*;
+pub use self::reader::*;
+pub use ureq::Agent;
+
+mod cursor;
+mod key;
+mod package;
+mod reader;
+
+/// Whether a path is HTTP(S), which pkgar "repo" module can have support with
+pub fn is_remote(path: &str) -> bool {
+    path.starts_with("http://") || path.starts_with("https://")
+}
+
+/// Create a new HTTP client with good default configuration.
+pub fn new_client() -> ureq::Agent {
+    let config = ureq::Agent::config_builder()
+        .timeout_connect(Some(Duration::from_secs(5)))
+        .build();
+    ureq::Agent::new_with_config(config)
+}
 
 pub(crate) fn open_or_download_pubkey(pkey_path: impl AsRef<Path>) -> Result<PublicKeyFile, Error> {
     Ok(PublicKeyRemote::download_or_read(
-        &pkgar_repo::new_client(),
+        &new_client(),
         pkey_path.as_ref(),
     )?)
 }
 
-static REPO_CLIENT: OnceLock<pkgar_repo::Agent> = OnceLock::new();
+static REPO_CLIENT: OnceLock<Agent> = OnceLock::new();
 
 /// A package that is either opened from local or remote
 pub enum GenericPackage {
@@ -34,9 +57,9 @@ impl GenericPackage {
 
         {
             if let Some(archive_path_str) = archive_path.to_str()
-                && pkgar_repo::is_remote(archive_path_str)
+                && is_remote(archive_path_str)
             {
-                let agent = REPO_CLIENT.get_or_init(pkgar_repo::new_client);
+                let agent = REPO_CLIENT.get_or_init(new_client);
                 let pkg = PackageUrl::new(agent, archive_path_str.to_string(), pkey)?;
                 return Ok(Self::Url(pkg));
             }
@@ -144,7 +167,7 @@ impl PackageSrcExt<GenericReader> for GenericPackage {
 /// A reader that is either holding a file descriptor or remote cache
 pub enum GenericReader {
     File(std::fs::File),
-    Url(pkgar_repo::PackageUrlCache<'static>),
+    Url(PackageUrlCache<'static>),
 }
 
 impl Read for GenericReader {
