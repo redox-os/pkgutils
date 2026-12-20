@@ -621,7 +621,7 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
 name = "pkgar"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "blake3",
  "bytemuck",
@@ -637,7 +637,7 @@ dependencies = [
 
 [[package]]
 name = "pkgar-core"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "bitflags",
  "blake3",
@@ -647,7 +647,7 @@ dependencies = [
 
 [[package]]
 name = "pkgar-keys"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "clap",
  "dirs",
@@ -718,7 +718,7 @@ dependencies = [
 
 [[package]]
 name = "redox-pkg"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "dirs",
  "glob",
@@ -735,7 +735,7 @@ dependencies = [
 
 [[package]]
 name = "redox-pkg-cli"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "clap",
  "pkgar-core",

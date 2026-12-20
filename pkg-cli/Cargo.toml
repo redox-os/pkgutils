@@ -14,7 +14,7 @@ path = "src/main.rs"
 
 [dependencies]
 redox-pkg = { path = "../pkg-lib", features = ["indicatif"] }
-pkgar-core = { path = "../pkgar-core", version = "0.3.3" }
+pkgar-core = { path = "../pkgar-core", version = "0.3.4" }
 
 clap = { version = "4.3", features = ["cargo", "derive"] }
 termion = "4.0.6"
