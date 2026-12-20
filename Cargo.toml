@@ -6,7 +6,6 @@ members = [
     "pkgar",
     "pkgar-core",
     "pkgar-keys",
-    "pkgar-repo",
 ]
 default-members = [
     "pkg-cli",

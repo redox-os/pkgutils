@@ -630,9 +630,9 @@ dependencies = [
  "lzma-rust2",
  "pkgar-core",
  "pkgar-keys",
- "pkgar-repo",
  "tempfile",
  "thiserror",
+ "ureq",
 ]
 
 [[package]]
@@ -658,16 +658,6 @@ dependencies = [
  "termion",
  "thiserror",
  "toml",
-]
-
-[[package]]
-name = "pkgar-repo"
-version = "0.3.3"
-dependencies = [
- "pkgar-core",
- "pkgar-keys",
- "thiserror",
- "ureq",
 ]
 
 [[package]]
